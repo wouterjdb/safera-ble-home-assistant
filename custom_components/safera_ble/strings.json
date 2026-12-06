@@ -1,0 +1,47 @@
+{
+  "config": {
+    "step": {
+      "bluetooth_confirm": {
+        "title": "Safera device",
+        "description": "Set up {name}?"
+      },
+      "user": {
+        "title": "Select a Safera device",
+        "description": "Select a discovered Safera device.",
+        "data": {
+          "address": "Device"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This Safera device is already configured.",
+      "no_devices_found": "No Safera BLE device was discovered. Check the Bluetooth proxy and that the device is in range.",
+      "not_supported": "The discovered device does not advertise the Safera service."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "BLE pairing",
+        "description": "Pair the Safera device if Home Assistant cannot read its protected BLE characteristics.",
+        "data": {
+          "allow_pairing": "Allow BLE pairing"
+        }
+      }
+    },
+    "entity": {
+      "fan": {
+        "hood_fan": {
+          "name": "Hood fan",
+          "state_attributes": {
+            "preset_mode": {
+              "state": {
+                "auto": "Automatic"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

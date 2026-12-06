@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+
+.env
+.env.*
+secrets.yaml
+secrets.yml
+
+*.log
+.DS_Store

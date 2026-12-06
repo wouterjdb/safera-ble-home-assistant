@@ -1,0 +1,46 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tests:
+    name: Tests and JSON validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run protocol tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate JSON files
+        run: |
+          python -c "import json, pathlib; files = [pathlib.Path('hacs.json'), pathlib.Path('custom_components/safera_ble/manifest.json'), pathlib.Path('custom_components/safera_ble/strings.json'), pathlib.Path('custom_components/safera_ble/translations/en.json')]; [json.loads(path.read_text(encoding='utf-8')) for path in files]"
+          python -c "import json, pathlib; assert json.loads(pathlib.Path('custom_components/safera_ble/strings.json').read_text(encoding='utf-8')) == json.loads(pathlib.Path('custom_components/safera_ble/translations/en.json').read_text(encoding='utf-8'))"
+
+  hacs:
+    name: HACS validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate repository for HACS
+        uses: hacs/action@main
+        with:
+          category: integration
+
+  hassfest:
+    name: Home Assistant validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Validate integration
+        uses: home-assistant/actions/hassfest@master

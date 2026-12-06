@@ -1,0 +1,336 @@
+"""BLE connection and report updates for Safera devices."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import timedelta
+from typing import Any
+
+from bleak import BleakError
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+
+from homeassistant.components import bluetooth
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .const import DCV_SENSOR_REPORT_UUID, SENSOR_REPORT_UUID
+from .protocol import (
+    DEVICE_COMMAND_UUID,
+    READ_SETTINGS_UUID,
+    SaferaCommand,
+    SaferaProtocolError,
+    build_device_command,
+    parse_dcv_sensor_report,
+    parse_hood_settings,
+    parse_sensor_report,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+UPDATE_INTERVAL = timedelta(seconds=30)
+
+
+class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Manage a Safera BLE connection and its report notifications."""
+
+    def __init__(
+        self, hass: HomeAssistant, address: str, name: str, allow_pairing: bool
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"Safera {name}",
+            update_interval=UPDATE_INTERVAL,
+        )
+        self.address = address
+        self.device_name = name
+        self._allow_pairing = allow_pairing
+        self._pair_attempted = False
+        self._operation_lock = asyncio.Lock()
+        self._client: BleakClientWithServiceCache | None = None
+        self._notify_uuids: list[str] = []
+        self._dcv_supported = False
+        self._hood_settings_loaded = False
+        self._hood_settings = {"motor_speed_count": 0, "light_step_count": 0}
+        self._last_logged_motor_state: tuple[Any, ...] | None = None
+
+    @property
+    def hood_controls_supported(self) -> bool:
+        """Return whether reports/configuration identify this as a hood device."""
+        data = self.data or {}
+        report = data.get("sensor_report", {})
+        settings = data.get("hood_settings", {})
+        return bool(
+            report.get("hood_data")
+            or settings.get("motor_speed_count")
+            or settings.get("light_step_count")
+        )
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Read current reports and establish notifications if needed."""
+        async with self._operation_lock:
+            try:
+                if self._client is None or not self._client.is_connected:
+                    await self._async_connect()
+
+                client = self._client
+                if client is None:
+                    raise UpdateFailed("Safera BLE connection was not established")
+
+                sensor_data = await client.read_gatt_char(SENSOR_REPORT_UUID)
+                result: dict[str, Any] = {
+                    "sensor_report": parse_sensor_report(bytes(sensor_data)),
+                    "dcv_report": None,
+                }
+                self._log_motor_telemetry(result["sensor_report"])
+                if not self._hood_settings_loaded:
+                    await self._async_read_hood_settings(client)
+                    _LOGGER.debug(
+                        "%s report length=%d; hood telemetry=%s; motor steps=%d; "
+                        "light steps=%d",
+                        self.device_name,
+                        len(sensor_data),
+                        result["sensor_report"]["hood_data"],
+                        self._hood_settings["motor_speed_count"],
+                        self._hood_settings["light_step_count"],
+                    )
+                result["hood_settings"] = dict(self._hood_settings)
+                if self._dcv_supported:
+                    dcv_data = await client.read_gatt_char(DCV_SENSOR_REPORT_UUID)
+                    result["dcv_report"] = parse_dcv_sensor_report(bytes(dcv_data))
+                return result
+            except (BleakError, SaferaProtocolError, asyncio.TimeoutError) as err:
+                raise UpdateFailed(
+                    f"Unable to communicate with Safera device {self.address}: {err}"
+                ) from err
+
+    async def async_send_command(
+        self, command: SaferaCommand, parameter: int = 0
+    ) -> None:
+        """Write one supported hood command and refresh the reported state."""
+        try:
+            async with self._operation_lock:
+                if self._client is None or not self._client.is_connected:
+                    await self._async_connect()
+
+                client = self._client
+                if client is None:
+                    raise SaferaProtocolError("Safera BLE connection was not established")
+                if client.services.get_characteristic(DEVICE_COMMAND_UUID) is None:
+                    raise SaferaProtocolError("The device command characteristic is missing")
+
+                _LOGGER.debug(
+                    "Writing hood command %s (0x%04x, parameter=%d) to %s",
+                    command.name,
+                    command.value,
+                    parameter,
+                    self.device_name,
+                )
+                await client.write_gatt_char(
+                    DEVICE_COMMAND_UUID,
+                    build_device_command(command, parameter),
+                    response=True,
+                )
+                _LOGGER.debug(
+                    "Hood command %s write completed for %s",
+                    command.name,
+                    self.device_name,
+                )
+        except (BleakError, SaferaProtocolError, asyncio.TimeoutError) as err:
+            raise HomeAssistantError(
+                f"Unable to send {command.name} to {self.device_name}: {err}"
+            ) from err
+
+        await self.async_request_refresh()
+
+    async def _async_read_hood_settings(
+        self, client: BleakClientWithServiceCache
+    ) -> None:
+        """Read optional fan and light step counts."""
+        self._hood_settings_loaded = True
+        if client.services.get_characteristic(READ_SETTINGS_UUID) is None:
+            _LOGGER.warning(
+                "Hood settings are unavailable for %s; speed and brightness "
+                "adjustments will be limited",
+                self.device_name,
+            )
+            return
+
+        try:
+            settings_data = await client.read_gatt_char(READ_SETTINGS_UUID)
+            self._hood_settings = parse_hood_settings(bytes(settings_data))
+        except (BleakError, SaferaProtocolError, asyncio.TimeoutError) as err:
+            _LOGGER.warning(
+                "Could not read hood step counts for %s; speed and brightness "
+                "adjustments will be limited: %s",
+                self.device_name,
+                err,
+            )
+
+    async def _async_connect(self) -> None:
+        """Connect through Home Assistant's Bluetooth manager."""
+        ble_device = bluetooth.async_ble_device_from_address(
+            self.hass, self.address, connectable=True
+        )
+        if ble_device is None:
+            raise UpdateFailed(
+                f"Safera device {self.address} is not currently available via Bluetooth"
+            )
+
+        self._client = await establish_connection(
+            BleakClientWithServiceCache,
+            ble_device,
+            f"Safera {self.device_name}",
+            self._handle_disconnect,
+            ble_device_callback=lambda: bluetooth.async_ble_device_from_address(
+                self.hass, self.address, connectable=True
+            ),
+        )
+        try:
+            if self._allow_pairing and not self._pair_attempted:
+                try:
+                    await self._client.pair()
+                except NotImplementedError as err:
+                    raise SaferaProtocolError(
+                        "The ESPHome Bluetooth proxy firmware does not support pairing"
+                    ) from err
+                self._pair_attempted = True
+
+            if self._client.services.get_characteristic(SENSOR_REPORT_UUID) is None:
+                raise SaferaProtocolError("The sensor report characteristic is missing")
+
+            try:
+                await self._client.start_notify(
+                    SENSOR_REPORT_UUID, self._handle_sensor_notification
+                )
+            except BleakError:
+                _LOGGER.warning(
+                    "Sensor notifications are unavailable for %s; using periodic reads",
+                    self.device_name,
+                )
+                _LOGGER.debug(
+                    "Could not enable Safera sensor notifications",
+                    exc_info=True,
+                )
+            else:
+                self._notify_uuids = [SENSOR_REPORT_UUID]
+
+            if (
+                self._client.services.get_characteristic(DCV_SENSOR_REPORT_UUID)
+                is not None
+            ):
+                self._dcv_supported = True
+                try:
+                    await self._client.start_notify(
+                        DCV_SENSOR_REPORT_UUID, self._handle_dcv_notification
+                    )
+                except BleakError:
+                    _LOGGER.warning(
+                        "DCV notifications are unavailable for %s; using periodic reads",
+                        self.device_name,
+                    )
+                    _LOGGER.debug(
+                        "Could not enable Safera DCV notifications",
+                        exc_info=True,
+                    )
+                else:
+                    self._notify_uuids.append(DCV_SENSOR_REPORT_UUID)
+            else:
+                self._dcv_supported = False
+        except (BleakError, SaferaProtocolError):
+            await self._async_disconnect()
+            raise
+
+    @callback
+    def _handle_disconnect(self, client: BleakClientWithServiceCache) -> None:
+        """Forget a disconnected client so the next refresh reconnects."""
+        if self._client is client:
+            self._client = None
+            self._notify_uuids.clear()
+            self._dcv_supported = False
+            _LOGGER.warning("BLE connection to %s was lost", self.device_name)
+
+    @callback
+    def _handle_sensor_notification(self, _sender: Any, data: bytearray) -> None:
+        """Update coordinator data from a sensor report notification."""
+        try:
+            sensor_report = parse_sensor_report(bytes(data))
+        except SaferaProtocolError:
+            _LOGGER.warning("Received an invalid sensor report from %s", self.device_name)
+            return
+
+        self._log_motor_telemetry(sensor_report)
+        self.async_set_updated_data(
+            {
+                **(self.data or {}),
+                "sensor_report": sensor_report,
+            }
+        )
+
+    def _log_motor_telemetry(self, sensor_report: dict[str, Any]) -> None:
+        """Log motor telemetry only when the reported state changes."""
+        if not sensor_report.get("hood_data"):
+            return
+
+        motor_state = tuple(
+            sensor_report.get(key)
+            for key in ("motor_step", "motor1_speed", "motor2_speed", "motor_auto")
+        )
+        if motor_state == self._last_logged_motor_state:
+            return
+
+        self._last_logged_motor_state = motor_state
+        _LOGGER.debug(
+            "%s motor telemetry changed: step=%s, motor1_speed=%s, "
+            "motor2_speed=%s, automatic=%s",
+            self.device_name,
+            *motor_state,
+        )
+
+    @callback
+    def _handle_dcv_notification(self, _sender: Any, data: bytearray) -> None:
+        """Update coordinator data from an optional DCV report."""
+        try:
+            dcv_report = parse_dcv_sensor_report(bytes(data))
+        except SaferaProtocolError:
+            _LOGGER.warning("Received an invalid DCV report from %s", self.device_name)
+            return
+
+        self.async_set_updated_data(
+            {
+                **(self.data or {}),
+                "dcv_report": dcv_report,
+            }
+        )
+
+    async def async_shutdown(self) -> None:
+        """Stop notifications and disconnect cleanly."""
+        async with self._operation_lock:
+            await self._async_disconnect()
+
+    async def _async_disconnect(self) -> None:
+        """Stop notifications and close the BLE connection."""
+        client = self._client
+        self._client = None
+        self._dcv_supported = False
+        notify_uuids = self._notify_uuids
+        self._notify_uuids = []
+
+        if client is None:
+            return
+
+        if client.is_connected:
+            for characteristic_uuid in notify_uuids:
+                try:
+                    await client.stop_notify(characteristic_uuid)
+                except BleakError:
+                    _LOGGER.debug(
+                        "Could not stop notification for %s on %s",
+                        characteristic_uuid,
+                        self.device_name,
+                        exc_info=True,
+                    )
+            await client.disconnect()
