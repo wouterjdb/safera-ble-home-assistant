@@ -28,16 +28,16 @@
           "allow_pairing": "Allow BLE pairing"
         }
       }
-    },
-    "entity": {
-      "fan": {
-        "hood_fan": {
-          "name": "Hood fan",
-          "state_attributes": {
-            "preset_mode": {
-              "state": {
-                "auto": "Automatic"
-              }
+    }
+  },
+  "entity": {
+    "fan": {
+      "hood_fan": {
+        "name": "Hood fan",
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "auto": "Automatic"
             }
           }
         }

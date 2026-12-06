@@ -1,19 +1,19 @@
 {
   "domain": "safera_ble",
   "name": "Safera BLE",
-  "codeowners": ["@wouterjdb"],
-  "config_flow": true,
-  "dependencies": ["bluetooth_adapters"],
-  "issue_tracker": "https://github.com/wouterjdb/safera-ble-home-assistant/issues",
   "bluetooth": [
     {
       "service_uuid": "0000f00d-1212-efde-1523-785fef13d123"
     }
   ],
+  "codeowners": ["@wouterjdb"],
+  "config_flow": true,
   "connectivity": ["bluetooth"],
+  "dependencies": ["bluetooth_adapters"],
   "documentation": "https://github.com/wouterjdb/safera-ble-home-assistant",
   "integration_type": "device",
   "iot_class": "local_push",
+  "issue_tracker": "https://github.com/wouterjdb/safera-ble-home-assistant/issues",
   "requirements": [],
   "version": "0.1.0"
 }
