@@ -134,6 +134,11 @@ logger:
 ```
 
 Remove the setting after troubleshooting to avoid unnecessary log volume.
+Include the full Safera BLE setup or update error and the debug messages leading
+up to the disconnect; the disconnect warning alone does not identify the cause.
+Also note whether the connection uses a local adapter or an ESPHome proxy and
+its firmware version. Remove Bluetooth addresses and other personal details
+before sharing logs.
 
 ## Protocol background and development
 
