@@ -53,6 +53,7 @@ class SaferaFan(SaferaHoodEntity, FanEntity):
         """Initialize the fan entity."""
         super().__init__(coordinator, entry, FAN_DESCRIPTION.key)
         self._steps = coordinator.data["hood_settings"]["motor_speed_count"]
+        self._attr_speed_count = max(1, self._steps)
         self._attr_preset_modes = [PRESET_AUTO]
         features = (
             FanEntityFeature.TURN_ON

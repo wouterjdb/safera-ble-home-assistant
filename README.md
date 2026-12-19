@@ -73,7 +73,9 @@ For devices that report hood data, the integration provides:
 
 - **Hood fan**: on/off, discrete speed steps, and the **Automatic** preset.
   The separate **Fan auto control enabled** switch is retained for existing
-  automations and direct control.
+  automations and direct control. Recent Home Assistant versions show buttons
+  for the reported fan steps when the number of steps is small enough;
+  otherwise they show a slider.
 - **Hood light**: on/off, brightness, and color temperature when supported by
   the device.
 - **Light auto control enabled**: enables or disables the hood's own automatic
