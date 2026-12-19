@@ -42,6 +42,9 @@ def load_coordinator():
         "homeassistant.core": types.ModuleType("homeassistant.core"),
         "homeassistant.exceptions": types.ModuleType("homeassistant.exceptions"),
         "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.issue_registry": types.ModuleType(
+            "homeassistant.helpers.issue_registry"
+        ),
         "homeassistant.helpers.update_coordinator": types.ModuleType(
             "homeassistant.helpers.update_coordinator"
         ),
@@ -73,7 +76,9 @@ class SaferaConnectionTests(unittest.IsolatedAsyncioTestCase):
     """Exercise setup failures without a Bluetooth adapter."""
 
     def setUp(self):
-        self.coordinator = coordinator_module.SaferaCoordinator(None, "address", "hood", True)
+        self.coordinator = coordinator_module.SaferaCoordinator(
+            None, "address", "hood", True, "entry"
+        )
         self.client = MagicMock()
         self.client.is_connected = True
         self.client.pair = AsyncMock()
