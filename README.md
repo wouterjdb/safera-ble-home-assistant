@@ -115,11 +115,19 @@ mode itself.
 ### Authentication or GATT errors
 
 For connection, pairing, or Bluetooth read failures, check **Settings →
-System → Repairs** for a guided recovery. It checks whether the device is
-visible, shows the last failed connection stage, and lets you retry. A repair
-can appear after a transient failure and clears after device data is read
-successfully. Pairing is only required when the device reports an
-authentication error or pairing itself fails.
+System → Repairs** for a guided recovery after one hour without a successful
+report. Brief dropouts do not create a repair. The outage timer survives
+integration reloads and setup retries, but resets when Home Assistant restarts.
+A successful report clears the issue.
+
+The repair shows whether a connectable Bluetooth adapter or proxy is available,
+whether the device has been seen, and the outcome of the last connection and
+setup attempt. A check mark for a connectable path means Home Assistant has
+seen the device through a connectable scanner, or already has a connection;
+it does not guarantee that the next connection will succeed. Submit to request
+an active scan and retry, or to refresh the existing connection. Pairing is
+only required when the device reports an authentication error or pairing
+itself fails.
 
 After a failed read the integration discards the connection and reconnects on
 the next update. If failures continue, check the device's power, proxy

@@ -37,23 +37,23 @@
         "step": {
           "enable_pairing": {
             "title": "Enable Bluetooth pairing",
-            "description": "Open the Safera BLE integration's configuration and enable **Allow BLE pairing**. Then return here and submit to check again."
+            "description": "**Current checks**\n{scanner} Connectable Bluetooth adapter or proxy available\n{seen} {name} visible or connected\n{connectable} Connectable path to {name}\n\n**Last connection attempt**\n{connection} Connected\n{setup} Pairing or data setup failed\nLast error: {error}\n{scan_error}\n\nEnable **Allow BLE pairing** in the integration options. Put the device in pairing mode, then submit to scan and retry."
           },
           "not_found": {
             "title": "Bluetooth device not found",
-            "description": "{name} is not currently visible through a connectable Bluetooth adapter or proxy. Check its power, the proxy and its range, then submit to check again."
+            "description": "**Current checks**\n{scanner} Connectable Bluetooth adapter or proxy available\n{seen} {name} visible or connected\n{connectable} Connectable path to {name}\n\n**Last connection attempt**\n{connection} Connected\n{setup} Pairing or data setup failed\nLast error: {error}\n{scan_error}\n\nThe device has not been found via a connectable adapter. Check power, proxy and range; close the phone app. Submit to request a scan and retry. Pairing mode cannot help until the device is visible."
           },
           "connection": {
             "title": "Connect to the Bluetooth device",
-            "description": "{name} was found, but the connection failed: {error}\n\nCheck the device and Bluetooth adapter or proxy, close the Safera phone app, and submit to retry."
+            "description": "**Current checks**\n{scanner} Connectable Bluetooth adapter or proxy available\n{seen} {name} visible or connected\n{connectable} Connectable path to {name}\n\n**Last connection attempt**\n{connection} Connected\n{setup} Pairing or data setup failed\nLast error: {error}\n{scan_error}\n\nCheck the device and Bluetooth adapter or proxy, close the phone app, then submit to scan and retry."
           },
           "pairing": {
             "title": "Bluetooth pairing failed",
-            "description": "{name} was found, but the pairing attempt failed: {error}\n\nClose the Safera phone app, put the device in Bluetooth pairing mode according to its manual, and submit while pairing mode is active to retry. Check the proxy firmware if pairing is unsupported."
+            "description": "**Current checks**\n{scanner} Connectable Bluetooth adapter or proxy available\n{seen} {name} visible or connected\n{connectable} Connectable path to {name}\n\n**Last connection attempt**\n{connection} Connected\n{setup} Pairing or data setup failed\nLast error: {error}\n{scan_error}\n\nClose the phone app, put the device in pairing mode according to its manual, then submit to scan and retry. Check proxy firmware if pairing is unsupported."
           },
           "reading": {
             "title": "Device data could not be read",
-            "description": "{name} was found, but the integration could not read its data: {error}\n\nCheck the Bluetooth adapter or proxy and close the Safera phone app. For authentication errors, enable pairing and put the device in pairing mode according to its manual, then submit to retry."
+            "description": "**Current checks**\n{scanner} Connectable Bluetooth adapter or proxy available\n{seen} {name} visible or connected\n{connectable} Connectable path to {name}\n\n**Last connection attempt**\n{connection} Connected\n{setup} Pairing or data setup failed\nLast error: {error}\n{scan_error}\n\nCheck the adapter or proxy and close the phone app. For authentication errors, enable pairing and put the device in pairing mode, then submit to scan and retry."
           }
         },
         "abort": {
