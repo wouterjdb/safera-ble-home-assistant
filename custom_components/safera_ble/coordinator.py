@@ -32,6 +32,68 @@ _LOGGER = logging.getLogger(__name__)
 
 UPDATE_INTERVAL = timedelta(seconds=30)
 DISCONNECT_TIMEOUT = 10
+REPAIR_DELAY = 60 * 60
+HEALTH_DATA = "connection_health"
+
+
+class ConnectionHealth:
+    """Track a continuous outage across entry setup attempts and reloads."""
+
+    def __init__(self, hass: HomeAssistant, entry_id: str, name: str) -> None:
+        self.hass = hass
+        self.entry_id = entry_id
+        self.name = name
+        self.issue_id = f"pairing_{entry_id}"
+        self.failure: dict[str, str | int | float | None] | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self._outage_started: float | None = None
+
+    @callback
+    def record_failure(self, stage: str, error: str, pairing_required: bool) -> None:
+        """Remember the latest failure and schedule a delayed repair."""
+        self.failure = {
+            "entry_id": self.entry_id,
+            "stage": stage,
+            "error": error,
+            "pairing_required": pairing_required,
+        }
+        now = self.hass.loop.time()
+        if self._outage_started is None:
+            self._outage_started = now
+            # Remove an immediate issue left by an older integration version.
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            self._timer = self.hass.loop.call_later(REPAIR_DELAY, self._create_issue)
+        elif now - self._outage_started >= REPAIR_DELAY:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._create_issue()
+
+    @callback
+    def _create_issue(self) -> None:
+        self._timer = None
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if self.failure is None or entry is None or entry.disabled_by is not None:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self.issue_id,
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="pairing",
+            translation_placeholders={"name": self.name},
+            data=self.failure,
+        )
+
+    @callback
+    def clear(self) -> None:
+        """Reset the outage only after a successful report or entry removal."""
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._outage_started = None
+        self.failure = None
+        ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
 
 
 class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -55,13 +117,15 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.address = address
         self.device_name = name
         self._allow_pairing = allow_pairing
-        self._entry_id = entry_id
-        self._issue_id = f"pairing_{entry_id}"
+        health_data = hass.data.setdefault(DOMAIN, {}).setdefault(HEALTH_DATA, {})
+        if entry_id not in health_data:
+            health_data[entry_id] = ConnectionHealth(hass, entry_id, name)
+        self.health: ConnectionHealth = health_data[entry_id]
         self._connection_stage = "connection"
         self._pair_attempted = False
+        self._ready = False
         self._operation_lock = asyncio.Lock()
         self._client: BleakClientWithServiceCache | None = None
-        self._notify_uuids: list[str] = []
         self._dcv_supported = False
         self._hood_settings_loaded = False
         self._hood_settings = {"motor_speed_count": 0, "light_step_count": 0}
@@ -78,6 +142,11 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             or settings.get("motor_speed_count")
             or settings.get("light_step_count")
         )
+
+    @property
+    def connected(self) -> bool:
+        """Return whether the current BLE client is connected."""
+        return self._client is not None and self._client.is_connected
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Read current reports and establish notifications if needed."""
@@ -112,11 +181,12 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._dcv_supported:
                     dcv_data = await client.read_gatt_char(DCV_SENSOR_REPORT_UUID)
                     result["dcv_report"] = parse_dcv_sensor_report(bytes(dcv_data))
-                ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+                self._ready = True
+                self.health.clear()
                 return result
             except (BleakError, SaferaProtocolError, asyncio.TimeoutError, OSError) as err:
                 self._async_record_connection_failure(err)
-                await self._async_disconnect_failed_client()
+                await self._async_disconnect()
                 raise UpdateFailed(
                     f"Unable to communicate with Safera device {self.address}: {err}"
                 ) from err
@@ -135,21 +205,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pairing_required = self._connection_stage == "pairing" or authorization_error
         if authorization_error:
             self._pair_attempted = False
-        ir.async_create_issue(
-            self.hass,
-            DOMAIN,
-            self._issue_id,
-            is_fixable=True,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key="pairing",
-            translation_placeholders={"name": self.device_name},
-            data={
-                "entry_id": self._entry_id,
-                "stage": self._connection_stage,
-                "error": message,
-                "pairing_required": pairing_required,
-            },
-        )
+        self.health.record_failure(self._connection_stage, message, pairing_required)
 
     async def async_send_command(
         self, command: SaferaCommand, parameter: int = 0
@@ -191,7 +247,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 UpdateFailed,
             ) as err:
                 self._async_record_connection_failure(err)
-                await self._async_disconnect_failed_client()
+                await self._async_disconnect()
                 raise HomeAssistantError(
                     f"Unable to send {command.name} to {self.device_name}: {err}"
                 ) from err
@@ -230,7 +286,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_connect(self) -> None:
         """Connect through Home Assistant's Bluetooth manager."""
-        self._connection_stage = "connection"
+        self._connection_stage = "discovery"
         ble_device = bluetooth.async_ble_device_from_address(
             self.hass, self.address, connectable=True
         )
@@ -239,6 +295,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"Safera device {self.address} is not currently available via Bluetooth"
             )
 
+        self._connection_stage = "connection"
         _LOGGER.debug("Connecting to Safera device %s", self.device_name)
         client = await establish_connection(
             BleakClientWithServiceCache,
@@ -281,9 +338,6 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "Could not enable Safera sensor notifications",
                     exc_info=True,
                 )
-            else:
-                self._notify_uuids = [SENSOR_REPORT_UUID]
-
             if (
                 client.services.get_characteristic(DCV_SENSOR_REPORT_UUID)
                 is not None
@@ -304,8 +358,6 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "Could not enable Safera DCV notifications",
                         exc_info=True,
                     )
-                else:
-                    self._notify_uuids.append(DCV_SENSOR_REPORT_UUID)
             else:
                 self._dcv_supported = False
             if not client.is_connected:
@@ -317,7 +369,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             OSError,
             asyncio.CancelledError,
         ):
-            await self._async_disconnect_failed_client()
+            await self._async_disconnect()
             raise
 
     @callback
@@ -325,7 +377,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Forget a disconnected client so the next refresh reconnects."""
         if self._client is client:
             self._client = None
-            self._notify_uuids.clear()
+            self._ready = False
             self._dcv_supported = False
             _LOGGER.warning("BLE connection to %s was lost", self.device_name)
 
@@ -339,6 +391,8 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         self._log_motor_telemetry(sensor_report)
+        if self._ready and self.connected:
+            self.health.clear()
         self.async_set_updated_data(
             {
                 **(self.data or {}),
@@ -383,39 +437,23 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def async_shutdown(self) -> None:
-        """Stop notifications and disconnect cleanly."""
+        """Stop scheduled refreshes and close the connection."""
+        await super().async_shutdown()
         async with self._operation_lock:
             await self._async_disconnect()
 
-    async def _async_disconnect_failed_client(self) -> None:
-        """Discard a failed connection without issuing further GATT requests."""
-        try:
-            await asyncio.wait_for(
-                self._async_disconnect(stop_notifications=False), DISCONNECT_TIMEOUT
-            )
-        except (BleakError, asyncio.TimeoutError, OSError) as err:
-            _LOGGER.warning("Could not disconnect from %s: %s", self.device_name, err)
-
-    async def _async_disconnect(self, *, stop_notifications: bool = True) -> None:
-        """Stop notifications and close the BLE connection."""
+    async def _async_disconnect(self) -> None:
+        """Close the connection without making additional GATT requests."""
         client = self._client
         self._client = None
+        self._ready = False
         self._dcv_supported = False
-        notify_uuids = self._notify_uuids
-        self._notify_uuids = []
 
         if client is None:
             return
 
         if client.is_connected:
-            for characteristic_uuid in notify_uuids if stop_notifications else ():
-                try:
-                    await client.stop_notify(characteristic_uuid)
-                except BleakError:
-                    _LOGGER.debug(
-                        "Could not stop notification for %s on %s",
-                        characteristic_uuid,
-                        self.device_name,
-                        exc_info=True,
-                    )
-            await client.disconnect()
+            try:
+                await asyncio.wait_for(client.disconnect(), DISCONNECT_TIMEOUT)
+            except (BleakError, asyncio.TimeoutError, OSError) as err:
+                _LOGGER.warning("Could not disconnect from %s: %s", self.device_name, err)

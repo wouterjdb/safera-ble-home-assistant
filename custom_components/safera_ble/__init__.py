@@ -6,7 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 
-from .coordinator import SaferaCoordinator
+from .coordinator import HEALTH_DATA, SaferaCoordinator
 from .const import CONF_ALLOW_PAIRING, CONF_DEVICE_NAME, DOMAIN
 
 PLATFORMS: tuple[Platform, ...] = (
@@ -49,4 +49,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove any recovery issue when the integration is removed."""
+    health = hass.data.get(DOMAIN, {}).get(HEALTH_DATA, {}).pop(entry.entry_id, None)
+    if health is not None:
+        health.clear()
     ir.async_delete_issue(hass, DOMAIN, f"pairing_{entry.entry_id}")

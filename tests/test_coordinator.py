@@ -6,6 +6,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -26,6 +27,9 @@ def load_coordinator():
         def __init__(self, hass, *_args, **_kwargs):
             self.hass = hass
             self.data = None
+
+        async def async_shutdown(self):
+            pass
 
     class UpdateFailed(Exception):
         pass
@@ -77,7 +81,7 @@ class SaferaConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.coordinator = coordinator_module.SaferaCoordinator(
-            None, "address", "hood", True, "entry"
+            SimpleNamespace(data={}), "address", "hood", True, "entry"
         )
         self.client = MagicMock()
         self.client.is_connected = True
@@ -104,7 +108,6 @@ class SaferaConnectionTests(unittest.IsolatedAsyncioTestCase):
             await self.coordinator._async_connect()
 
         self.assertIsNone(self.coordinator._client)
-        self.assertEqual(self.coordinator._notify_uuids, [])
 
         self.client.is_connected = True
         self.client.start_notify.side_effect = None
@@ -137,7 +140,6 @@ class SaferaConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.client.start_notify.side_effect = coordinator_module.BleakError("unsupported")
         await self.coordinator._async_connect()
         self.assertIs(self.coordinator._client, self.client)
-        self.assertEqual(self.coordinator._notify_uuids, [])
 
     async def test_notification_timeout_discards_connection(self):
         self.client.start_notify.side_effect = coordinator_module.BleakError(
