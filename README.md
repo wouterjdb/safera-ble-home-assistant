@@ -114,11 +114,17 @@ mode itself.
 
 ### Authentication or GATT errors
 
-For pairing or Bluetooth authorization failures, check **Settings → System →
-Repairs** for a guided recovery. It checks whether the device is visible,
-shows the last failed connection stage, and lets you retry after putting the
-device into pairing mode. The issue clears after device data is read
-successfully.
+For connection, pairing, or Bluetooth read failures, check **Settings →
+System → Repairs** for a guided recovery. It checks whether the device is
+visible, shows the last failed connection stage, and lets you retry. A repair
+can appear after a transient failure and clears after device data is read
+successfully. Pairing is only required when the device reports an
+authentication error or pairing itself fails.
+
+After a failed read the integration discards the connection and reconnects on
+the next update. If failures continue, check the device's power, proxy
+connectivity and Bluetooth range; software retries cannot restore a device
+that is not visible to a connectable adapter or proxy.
 
 Enable **Allow BLE pairing** in the integration options when prompted. Pairing
 is local and does not send hood-control commands. Some firmware requires the

@@ -45,7 +45,7 @@
           },
           "connection": {
             "title": "Connect to the Bluetooth device",
-            "description": "{name} was found, but the connection failed: {error}\n\nClose the Safera phone app, put the device in Bluetooth pairing mode according to its manual, and submit while pairing mode is active to retry."
+            "description": "{name} was found, but the connection failed: {error}\n\nCheck the device and Bluetooth adapter or proxy, close the Safera phone app, and submit to retry."
           },
           "pairing": {
             "title": "Bluetooth pairing failed",
@@ -53,7 +53,7 @@
           },
           "reading": {
             "title": "Device data could not be read",
-            "description": "{name} was found, but the integration could not read its data: {error}\n\nClose the Safera phone app, put the device in Bluetooth pairing mode according to its manual, and submit while pairing mode is active to retry."
+            "description": "{name} was found, but the integration could not read its data: {error}\n\nCheck the Bluetooth adapter or proxy and close the Safera phone app. For authentication errors, enable pairing and put the device in pairing mode according to its manual, then submit to retry."
           }
         },
         "abort": {

@@ -139,6 +139,15 @@ class SaferaConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.coordinator._client, self.client)
         self.assertEqual(self.coordinator._notify_uuids, [])
 
+    async def test_notification_timeout_discards_connection(self):
+        self.client.start_notify.side_effect = coordinator_module.BleakError(
+            "Timeout waiting for BluetoothGATT response"
+        )
+        with self.assertRaisesRegex(coordinator_module.BleakError, "Timeout"):
+            await self.coordinator._async_connect()
+        self.client.disconnect.assert_awaited_once()
+        self.assertIsNone(self.coordinator._client)
+
 
 if __name__ == "__main__":
     unittest.main()

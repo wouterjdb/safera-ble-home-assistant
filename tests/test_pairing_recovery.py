@@ -1,5 +1,6 @@
 """Tests for pairing recovery without requiring a Home Assistant installation."""
 
+import asyncio
 import importlib.util
 import sys
 import types
@@ -145,22 +146,112 @@ class PairingRecoveryTests(unittest.IsolatedAsyncioTestCase):
             read_gatt_char=AsyncMock(
                 side_effect=FakeBleakError("Insufficient authorization (8)")
             ),
+            disconnect=AsyncMock(),
         )
         coordinator._client = client
         with self.assertRaises(FakeUpdateFailed):
             await coordinator._async_update_data()
         self.assertEqual(self.issues["pairing_entry"].data["stage"], "reading")
+        self.assertTrue(self.issues["pairing_entry"].data["pairing_required"])
+        client.disconnect.assert_awaited_once()
 
         client.read_gatt_char = AsyncMock(return_value=bytes(53))
+        coordinator._client = client
         await coordinator._async_update_data()
         self.assertNotIn("pairing_entry", self.issues)
 
-    async def test_unrelated_connection_failure_does_not_create_issue(self):
+    async def test_connection_failure_creates_issue_without_requiring_pairing(self):
         coordinator = self.coordinator.SaferaCoordinator(
-            self.hass, "test", "Hood", True, "entry"
+            self.hass, "test", "Hood", False, "entry"
         )
-        coordinator._async_record_connection_failure(FakeBleakError("out of range"))
-        self.assertFalse(self.issues)
+        self.bluetooth.async_ble_device_from_address = lambda *args, **kwargs: None
+        with self.assertRaises(FakeUpdateFailed):
+            await coordinator._async_update_data()
+        issue = self.issues["pairing_entry"]
+        self.assertEqual(issue.data["stage"], "connection")
+        self.assertFalse(issue.data["pairing_required"])
+        self.assertEqual((await self._flow().async_step_init())["step_id"], "not_found")
+
+    async def test_timed_out_read_disconnects_and_next_refresh_reconnects(self):
+        coordinator = self.coordinator.SaferaCoordinator(
+            self.hass, "test", "Hood", False, "entry"
+        )
+        services = SimpleNamespace(
+            get_characteristic=lambda uuid: (
+                object() if uuid == self.coordinator.SENSOR_REPORT_UUID else None
+            )
+        )
+        old_client = SimpleNamespace(
+            is_connected=True,
+            services=services,
+            read_gatt_char=AsyncMock(side_effect=asyncio.TimeoutError("read timed out")),
+            stop_notify=AsyncMock(),
+            disconnect=AsyncMock(),
+        )
+        coordinator._client = old_client
+        coordinator._notify_uuids = [self.coordinator.SENSOR_REPORT_UUID]
+        with self.assertRaises(FakeUpdateFailed):
+            await coordinator._async_update_data()
+        old_client.disconnect.assert_awaited_once()
+        old_client.stop_notify.assert_not_awaited()
+        self.assertIsNone(coordinator._client)
+        self.assertFalse(self.issues["pairing_entry"].data["pairing_required"])
+
+        new_client = SimpleNamespace(
+            is_connected=True,
+            services=services,
+            start_notify=AsyncMock(),
+            read_gatt_char=AsyncMock(return_value=bytes(53)),
+        )
+        self.coordinator.establish_connection = AsyncMock(return_value=new_client)
+        await coordinator._async_update_data()
+        self.assertIs(coordinator._client, new_client)
+        self.assertNotIn("pairing_entry", self.issues)
+
+    async def test_generic_failure_retry_does_not_require_pairing(self):
+        coordinator = self.coordinator.SaferaCoordinator(
+            self.hass, "test", "Hood", False, "entry"
+        )
+        coordinator._async_record_connection_failure(FakeBleakError("connection reset"))
+        self.entry.options["allow_pairing"] = False
+        flow = self._flow()
+        self.assertEqual((await flow.async_step_init())["step_id"], "connection")
+        await flow.async_step_connection({})
+        self.entries.async_reload.assert_awaited_once_with("entry")
+
+    async def test_settings_timeout_is_retried_on_next_connection(self):
+        coordinator = self.coordinator.SaferaCoordinator(
+            self.hass, "test", "Hood", False, "entry"
+        )
+        client = SimpleNamespace(
+            is_connected=True,
+            services=SimpleNamespace(get_characteristic=lambda uuid: object()),
+            read_gatt_char=AsyncMock(
+                side_effect=[bytes(53), asyncio.TimeoutError("settings timed out")]
+            ),
+            disconnect=AsyncMock(),
+        )
+        coordinator._client = client
+        with self.assertRaises(FakeUpdateFailed):
+            await coordinator._async_update_data()
+        client.disconnect.assert_awaited_once()
+        self.assertFalse(coordinator._hood_settings_loaded)
+        self.assertIn("pairing_entry", self.issues)
+
+    async def test_failed_disconnect_preserves_original_read_error(self):
+        coordinator = self.coordinator.SaferaCoordinator(
+            self.hass, "test", "Hood", False, "entry"
+        )
+        client = SimpleNamespace(
+            is_connected=True,
+            read_gatt_char=AsyncMock(side_effect=asyncio.TimeoutError("read timed out")),
+            disconnect=AsyncMock(side_effect=OSError("proxy disconnected")),
+        )
+        coordinator._client = client
+        with self.assertRaisesRegex(FakeUpdateFailed, "read timed out"):
+            await coordinator._async_update_data()
+        self.assertIsNone(coordinator._client)
+        self.assertEqual(self.issues["pairing_entry"].data["error"], "read timed out")
 
     async def test_pairing_failure_creates_issue(self):
         coordinator = self.coordinator.SaferaCoordinator(
@@ -178,6 +269,10 @@ class PairingRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.issues["pairing_entry"].data["stage"], "pairing")
 
     async def test_flow_reports_missing_device_and_disabled_pairing(self):
+        self._create_issue(
+            self.hass, "safera_ble", "pairing_entry",
+            data={"stage": "reading", "pairing_required": True},
+        )
         flow = self._flow()
         self.entry.options["allow_pairing"] = False
         self.assertEqual((await flow.async_step_init())["step_id"], "enable_pairing")
