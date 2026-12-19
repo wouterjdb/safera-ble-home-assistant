@@ -13,9 +13,10 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DCV_SENSOR_REPORT_UUID, SENSOR_REPORT_UUID
+from .const import DCV_SENSOR_REPORT_UUID, DOMAIN, SENSOR_REPORT_UUID
 from .protocol import (
     DEVICE_COMMAND_UUID,
     READ_SETTINGS_UUID,
@@ -36,7 +37,12 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Manage a Safera BLE connection and its report notifications."""
 
     def __init__(
-        self, hass: HomeAssistant, address: str, name: str, allow_pairing: bool
+        self,
+        hass: HomeAssistant,
+        address: str,
+        name: str,
+        allow_pairing: bool,
+        entry_id: str,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -48,6 +54,9 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.address = address
         self.device_name = name
         self._allow_pairing = allow_pairing
+        self._entry_id = entry_id
+        self._issue_id = f"pairing_{entry_id}"
+        self._connection_stage = "connection"
         self._pair_attempted = False
         self._operation_lock = asyncio.Lock()
         self._client: BleakClientWithServiceCache | None = None
@@ -80,6 +89,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if client is None:
                     raise UpdateFailed("Safera BLE connection was not established")
 
+                self._connection_stage = "reading"
                 sensor_data = await client.read_gatt_char(SENSOR_REPORT_UUID)
                 result: dict[str, Any] = {
                     "sensor_report": parse_sensor_report(bytes(sensor_data)),
@@ -101,11 +111,42 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._dcv_supported:
                     dcv_data = await client.read_gatt_char(DCV_SENSOR_REPORT_UUID)
                     result["dcv_report"] = parse_dcv_sensor_report(bytes(dcv_data))
+                ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
                 return result
             except (BleakError, SaferaProtocolError, asyncio.TimeoutError) as err:
+                self._async_record_connection_failure(err)
                 raise UpdateFailed(
                     f"Unable to communicate with Safera device {self.address}: {err}"
                 ) from err
+            except UpdateFailed as err:
+                self._async_record_connection_failure(err)
+                raise
+
+    @callback
+    def _async_record_connection_failure(self, err: Exception) -> None:
+        """Create or update a recovery issue for pairing and authorization errors."""
+        message = str(err)
+        authorization_error = any(
+            text in message.lower()
+            for text in ("insufficient authorization", "insufficient authentication")
+        )
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, self._issue_id)
+        if self._connection_stage != "pairing" and not authorization_error and not issue:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._issue_id,
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="pairing",
+            translation_placeholders={"name": self.device_name},
+            data={
+                "entry_id": self._entry_id,
+                "stage": self._connection_stage,
+                "error": message,
+            },
+        )
 
     async def async_send_command(
         self, command: SaferaCommand, parameter: int = 0
@@ -172,6 +213,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_connect(self) -> None:
         """Connect through Home Assistant's Bluetooth manager."""
+        self._connection_stage = "connection"
         ble_device = bluetooth.async_ble_device_from_address(
             self.hass, self.address, connectable=True
         )
@@ -191,6 +233,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         try:
             if self._allow_pairing and not self._pair_attempted:
+                self._connection_stage = "pairing"
                 try:
                     await self._client.pair()
                 except NotImplementedError as err:
@@ -199,6 +242,7 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ) from err
                 self._pair_attempted = True
 
+            self._connection_stage = "reading"
             if self._client.services.get_characteristic(SENSOR_REPORT_UUID) is None:
                 raise SaferaProtocolError("The sensor report characteristic is missing")
 

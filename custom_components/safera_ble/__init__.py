@@ -4,9 +4,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 
 from .coordinator import SaferaCoordinator
-from .const import CONF_ALLOW_PAIRING, CONF_DEVICE_NAME
+from .const import CONF_ALLOW_PAIRING, CONF_DEVICE_NAME, DOMAIN
 
 PLATFORMS: tuple[Platform, ...] = (
     Platform.BUTTON,
@@ -24,6 +25,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data["address"],
         entry.data[CONF_DEVICE_NAME],
         entry.options.get(CONF_ALLOW_PAIRING, False),
+        entry.entry_id,
     )
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -43,3 +45,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await entry.runtime_data.async_shutdown()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove any recovery issue when the integration is removed."""
+    ir.async_delete_issue(hass, DOMAIN, f"pairing_{entry.entry_id}")
