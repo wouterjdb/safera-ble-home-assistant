@@ -1,4 +1,4 @@
-"""Guided recovery for Safera BLE pairing errors."""
+"""Guided recovery for Safera BLE connection errors."""
 
 from __future__ import annotations
 
@@ -37,14 +37,17 @@ class SaferaPairingRepairFlow(RepairsFlow):
         issue = ir.async_get(self.hass).async_get_issue(DOMAIN, self.issue_id)
         stage = issue.data.get("stage", fallback) if issue and issue.data else fallback
         error = issue.data.get("error", "") if issue and issue.data else ""
+        pairing_required = (
+            issue.data.get("pairing_required", True) if issue and issue.data else False
+        )
         if not isinstance(error, str):
             error = ""
-        if not entry.options.get(CONF_ALLOW_PAIRING, False):
-            stage = "enable_pairing"
-        elif bluetooth.async_ble_device_from_address(
+        if bluetooth.async_ble_device_from_address(
             self.hass, entry.data["address"], connectable=True
         ) is None:
             stage = "not_found"
+        elif pairing_required and not entry.options.get(CONF_ALLOW_PAIRING, False):
+            stage = "enable_pairing"
         elif stage not in ("connection", "pairing", "reading"):
             stage = "connection"
         return self.async_show_form(
@@ -62,11 +65,17 @@ class SaferaPairingRepairFlow(RepairsFlow):
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
         if entry is None:
             return self.async_abort(reason="entry_removed")
-        if not entry.options.get(CONF_ALLOW_PAIRING, False):
-            return await self._async_show_status()
         if bluetooth.async_ble_device_from_address(
             self.hass, entry.data["address"], connectable=True
         ) is None:
+            return await self._async_show_status()
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, self.issue_id)
+        if (
+            issue
+            and issue.data
+            and issue.data.get("pairing_required", True)
+            and not entry.options.get(CONF_ALLOW_PAIRING, False)
+        ):
             return await self._async_show_status()
         if await self.hass.config_entries.async_reload(entry.entry_id):
             issue = ir.async_get(self.hass).async_get_issue(DOMAIN, self.issue_id)
