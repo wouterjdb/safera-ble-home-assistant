@@ -11,6 +11,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
@@ -116,7 +117,7 @@ class SaferaConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class SaferaOptionsFlow(OptionsFlow):
+class SaferaOptionsFlow(OptionsFlowWithReload):
     """Configure optional Safera BLE pairing."""
 
     async def async_step_init(

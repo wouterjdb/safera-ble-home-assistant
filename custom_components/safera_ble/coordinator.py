@@ -222,7 +222,8 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"Safera device {self.address} is not currently available via Bluetooth"
             )
 
-        self._client = await establish_connection(
+        _LOGGER.debug("Connecting to Safera device %s", self.device_name)
+        client = await establish_connection(
             BleakClientWithServiceCache,
             ble_device,
             f"Safera {self.device_name}",
@@ -231,11 +232,12 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.hass, self.address, connectable=True
             ),
         )
+        self._client = client
         try:
             if self._allow_pairing and not self._pair_attempted:
                 self._connection_stage = "pairing"
                 try:
-                    await self._client.pair()
+                    await client.pair()
                 except NotImplementedError as err:
                     raise SaferaProtocolError(
                         "The ESPHome Bluetooth proxy firmware does not support pairing"
@@ -246,8 +248,9 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._client.services.get_characteristic(SENSOR_REPORT_UUID) is None:
                 raise SaferaProtocolError("The sensor report characteristic is missing")
 
+            _LOGGER.debug("Setting up sensor notifications for %s", self.device_name)
             try:
-                await self._client.start_notify(
+                await client.start_notify(
                     SENSOR_REPORT_UUID, self._handle_sensor_notification
                 )
             except BleakError:
@@ -263,12 +266,12 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._notify_uuids = [SENSOR_REPORT_UUID]
 
             if (
-                self._client.services.get_characteristic(DCV_SENSOR_REPORT_UUID)
+                client.services.get_characteristic(DCV_SENSOR_REPORT_UUID)
                 is not None
             ):
                 self._dcv_supported = True
                 try:
-                    await self._client.start_notify(
+                    await client.start_notify(
                         DCV_SENSOR_REPORT_UUID, self._handle_dcv_notification
                     )
                 except BleakError:
@@ -284,7 +287,9 @@ class SaferaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._notify_uuids.append(DCV_SENSOR_REPORT_UUID)
             else:
                 self._dcv_supported = False
-        except (BleakError, SaferaProtocolError):
+            if not client.is_connected:
+                raise BleakError("Disconnected during Safera BLE setup")
+        except (BleakError, SaferaProtocolError, asyncio.TimeoutError, asyncio.CancelledError):
             await self._async_disconnect()
             raise
 
