@@ -112,9 +112,15 @@ mode itself.
 
 ### Authentication or GATT errors
 
-Enable **Allow BLE pairing** in the integration options. Pairing is local and
-does not send hood-control commands. Some firmware requires the device's
-pairing/OK control to be pressed before it accepts a new central.
+For pairing or Bluetooth authorization failures, check **Settings → System →
+Repairs** for a guided recovery. It checks whether the device is visible,
+shows the last failed connection stage, and lets you retry after putting the
+device into pairing mode. The issue clears after device data is read
+successfully.
+
+Enable **Allow BLE pairing** in the integration options when prompted. Pairing
+is local and does not send hood-control commands. Some firmware requires the
+device's pairing/OK control to be pressed before it accepts a new central.
 
 ### The phone app cannot connect
 
